@@ -1,22 +1,38 @@
 # Hệ thống đấu giá trực tuyến
 
-## Giai đoạn 2 — Auction.Api
+## Giai đoạn 3 — gRPC Bid Validation
 
-Hiện trạng giai đoạn này gồm solution .NET 10, ASP.NET Core Minimal API, lưu dữ liệu PostgreSQL, tạo/tra cứu phiên đấu giá và gửi/tra cứu lượt trả giá. gRPC, RabbitMQ, SignalR, Scheduler, Dockerfile/Docker Compose và kết quả đấu giá thuộc các giai đoạn sau.
+Solution hiện có Auction.Api, PostgreSQL và dịch vụ gRPC độc lập để kiểm tra sơ bộ bid. RabbitMQ, SignalR, Scheduler, Dockerfile/Docker Compose và kết quả đấu giá thuộc các giai đoạn sau.
 
 ## Yêu cầu
 
 - .NET SDK 10.0.404 trở lên trong nhánh .NET 10.
 - PostgreSQL đang chạy và một database rỗng đã được tạo, ví dụ `online_auction`.
 
+Hai service cùng tham chiếu project `Auction.Contracts`. Trước khi chạy chúng lần đầu, hãy build solution một lần; sau đó khởi chạy từng service bằng `--no-build` để tránh hai tiến trình cùng ghi các tệp build dùng chung:
+
+```powershell
+dotnet build OnlineAuctionSystem.sln --configuration Debug
+```
+
 Từ PowerShell, đặt connection string rồi chạy API:
 
 ```powershell
 $env:ConnectionStrings__AuctionDb = "Host=localhost;Port=5432;Database=online_auction;Username=<your-user>;Password=<your-password>"
-dotnet run --project src\Auction.Api
+$env:Grpc__BidValidationUrl = "http://127.0.0.1:5080"
+dotnet run --no-build --configuration Debug --project src\Auction.Api
 ```
 
-Khi khởi động, ứng dụng áp dụng các EF Core migration đang chờ bằng `MigrateAsync`; database PostgreSQL phải tồn tại và truy cập được. Ứng dụng sẽ báo lỗi và dừng nếu thiếu connection string hoặc không kết nối được database. Cấu hình thật nên được cung cấp qua environment/user secrets, không ghi vào source.
+Trước đó, chạy validator trong một PowerShell riêng:
+
+```powershell
+$env:ASPNETCORE_URLS = "http://127.0.0.1:5080"
+dotnet run --no-build --configuration Debug --project src\BidValidation.GrpcService --no-launch-profile
+```
+
+Khi khởi động, API áp dụng các EF Core migration đang chờ bằng `MigrateAsync`; database PostgreSQL phải tồn tại và truy cập được. API yêu cầu một URL HTTP/HTTPS hợp lệ cho `Grpc:BidValidationUrl`. Nếu validator không truy cập được, bid mới trả lỗi 503/504 và không lưu kết quả idempotency; có thể retry cùng key. Cấu hình thật nên được cung cấp qua environment/user secrets, không ghi vào source.
+
+Contract protobuf dùng chung nằm tại `src\Auction.Contracts\Protos\bid_validation.proto`. Validator lắng nghe HTTP/2; không bật HTTP/1 trên endpoint gRPC.
 
 Để xem các migration bằng local EF Core tool:
 
@@ -91,29 +107,32 @@ Giá dùng số nguyên VND. Mức tăng tối thiểu null/0 được hiểu l�
 dotnet test OnlineAuctionSystem.sln --configuration Release
 ```
 
-Các kiểm thử tự động bao phủ quy tắc giá, mức tăng tối thiểu và ánh xạ mô hình EF Core. Kiểm thử API tích hợp cần PostgreSQL đang chạy; cấu hình connection string, chạy API trong môi trường `Development`, rồi gọi các endpoint ở trên.
+Các kiểm thử tự động bao phủ quy tắc giá, ánh xạ mô hình EF Core và gọi validator qua gRPC thực trên HTTP/2 loopback. Kiểm thử toàn luồng API cần PostgreSQL đang chạy; cấu hình connection string, khởi chạy validator và API trong hai PowerShell, rồi gọi các endpoint ở trên.
 
 Có thể chạy PostgreSQL tạm bằng Docker để kiểm thử API. Container chỉ công bố cổng trên loopback và tự xóa khi dừng:
 
 ```powershell
 $env:AUCTION_DB_TEST_PASSWORD = [guid]::NewGuid().ToString("N")
 docker run --detach --rm `
-    --name auction-stage2-postgres `
-    --publish 127.0.0.1:55433:5432 `
+    --name auction-stage3-postgres `
+    --publish 127.0.0.1:55434:5432 `
     --env POSTGRES_USER=auction_test `
     --env "POSTGRES_PASSWORD=$env:AUCTION_DB_TEST_PASSWORD" `
-    --env POSTGRES_DB=auction_stage2_test `
+    --env POSTGRES_DB=auction_stage3_test `
     postgres:17.12-bookworm
 
-$env:ConnectionStrings__AuctionDb = "Host=127.0.0.1;Port=55433;Database=auction_stage2_test;Username=auction_test;Password=$env:AUCTION_DB_TEST_PASSWORD"
+dotnet build OnlineAuctionSystem.sln --configuration Debug
+
+$env:ConnectionStrings__AuctionDb = "Host=127.0.0.1;Port=55434;Database=auction_stage3_test;Username=auction_test;Password=$env:AUCTION_DB_TEST_PASSWORD"
+$env:Grpc__BidValidationUrl = "http://127.0.0.1:5080"
 $env:ASPNETCORE_ENVIRONMENT = "Development"
 $env:ASPNETCORE_URLS = "http://127.0.0.1:5098"
-dotnet run --project src\Auction.Api --no-launch-profile
+dotnet run --no-build --configuration Debug --project src\Auction.Api --no-launch-profile
 ```
 
-Sau khi dừng API, xóa container kiểm thử bằng:
+Chạy validator trong một PowerShell khác bằng `ASPNETCORE_URLS=http://127.0.0.1:5080` và `dotnet run --no-build --configuration Debug --project src\BidValidation.GrpcService --no-launch-profile`. Sau khi dừng cả hai tiến trình, xóa container kiểm thử bằng:
 
 ```powershell
-docker stop auction-stage2-postgres
+docker stop auction-stage3-postgres
 Remove-Item Env:AUCTION_DB_TEST_PASSWORD, Env:ConnectionStrings__AuctionDb
 ```

@@ -5,9 +5,13 @@ using System.Text.Json;
 using Auction.Api.Data;
 using Auction.Api.Models;
 using Auction.Api.Security;
+using Auction.Contracts;
+using Auction.Contracts.Grpc;
+using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using AuctionEntity = Auction.Api.Models.Auction;
+using Timestamp = Google.Protobuf.WellKnownTypes.Timestamp;
 
 namespace Auction.Api.Endpoints;
 
@@ -15,6 +19,7 @@ public static class AuctionEndpoints
 {
     private const int MaximumPageSize = 100;
     private const int MaximumIdempotencyKeyLength = 128;
+    private static readonly TimeSpan BidValidationTimeout = TimeSpan.FromSeconds(2);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     public static void MapAuctionEndpoints(this WebApplication app)
@@ -229,6 +234,8 @@ public static class AuctionEndpoints
         HttpContext context,
         AuctionDbContext database,
         DemoIdentityResolver identities,
+        BidValidationService.BidValidationServiceClient bidValidator,
+        ILoggerFactory loggerFactory,
         CancellationToken cancellationToken)
     {
         var identity = identities.Resolve(context.Request);
@@ -267,6 +274,69 @@ public static class AuctionEndpoints
 
         var amountVnd = request.AmountVnd.Value;
         var requestHash = ComputeRequestHash(amountVnd);
+        var previousRequest = await database.BidRequests
+            .AsNoTracking()
+            .SingleOrDefaultAsync(item =>
+                item.AuctionId == id &&
+                item.BidderId == identity.Id &&
+                item.IdempotencyKey == idempotencyKey,
+                cancellationToken);
+        if (previousRequest is not null)
+        {
+            return ReplayBidRequest(previousRequest, requestHash);
+        }
+
+        var auctionSnapshot = await database.Auctions
+            .AsNoTracking()
+            .SingleOrDefaultAsync(auction => auction.Id == id, cancellationToken);
+        if (auctionSnapshot is null)
+        {
+            return Error(StatusCodes.Status404NotFound, "AUCTION_NOT_FOUND", "Auction was not found.");
+        }
+
+        var minimumIncrement = auctionSnapshot.MinimumIncrementVnd.GetValueOrDefault();
+        if (minimumIncrement <= 0)
+        {
+            minimumIncrement = 1;
+        }
+
+        BidValidationReply validationReply;
+        var logger = loggerFactory.CreateLogger("Auction.Api.Endpoints.AuctionEndpoints");
+        try
+        {
+            validationReply = await bidValidator.ValidateBidAsync(
+                new BidValidationRequest
+                {
+                    AuctionId = id.ToString("D"),
+                    BidderId = identity.Id,
+                    AmountVnd = amountVnd,
+                    CurrentPriceVnd = auctionSnapshot.CurrentPriceVnd,
+                    MinimumIncrementVnd = minimumIncrement,
+                    AuctionIsOpen = auctionSnapshot.Status == AuctionStatus.Open,
+                    StartAtUtc = Timestamp.FromDateTime(auctionSnapshot.StartAtUtc.UtcDateTime),
+                    EndAtUtc = Timestamp.FromDateTime(auctionSnapshot.EndAtUtc.UtcDateTime),
+                    NowUtc = Timestamp.FromDateTime(DateTime.UtcNow)
+                },
+                deadline: DateTime.UtcNow.Add(BidValidationTimeout),
+                cancellationToken: cancellationToken);
+        }
+        catch (RpcException exception) when (exception.StatusCode == StatusCode.DeadlineExceeded)
+        {
+            logger.LogWarning(exception, "Bid validation timed out for auction {AuctionId}.", id);
+            return Error(
+                StatusCodes.Status504GatewayTimeout,
+                "BID_VALIDATION_TIMEOUT",
+                "The bid validation service did not respond before the deadline.");
+        }
+        catch (RpcException exception)
+        {
+            logger.LogError(exception, "Bid validation is unavailable for auction {AuctionId}.", id);
+            return Error(
+                StatusCodes.Status503ServiceUnavailable,
+                "BID_VALIDATION_UNAVAILABLE",
+                "The bid validation service is unavailable. Retry with the same Idempotency-Key.");
+        }
+
         await using var transaction = await database.Database.BeginTransactionAsync(
             IsolationLevel.ReadCommitted, cancellationToken);
 
@@ -294,25 +364,7 @@ public static class AuctionEndpoints
                     cancellationToken);
             await transaction.CommitAsync(cancellationToken);
 
-            if (!string.Equals(previous.RequestHash, requestHash, StringComparison.Ordinal))
-            {
-                return Error(StatusCodes.Status409Conflict, "IDEMPOTENCY_KEY_REUSED",
-                    "This Idempotency-Key was already used with a different request.");
-            }
-
-            if (previous.HttpStatus is < 200 or > 599 ||
-                string.IsNullOrWhiteSpace(previous.ResponseJson))
-            {
-                return Error(StatusCodes.Status500InternalServerError,
-                    "IDEMPOTENCY_OUTCOME_MISSING",
-                    "The stored idempotency outcome is incomplete.");
-            }
-
-            return Results.Content(
-                previous.ResponseJson,
-                "application/json",
-                Encoding.UTF8,
-                previous.HttpStatus);
+            return ReplayBidRequest(previous, requestHash);
         }
 
         var auction = await database.Auctions
@@ -326,6 +378,22 @@ public static class AuctionEndpoints
         }
 
         var decisionAtUtc = await ReadDatabaseClockAsync(database, cancellationToken);
+        if (auction.Version != auctionSnapshot.Version)
+        {
+            return await CompleteDomainOutcomeAsync(
+                database,
+                transaction,
+                id,
+                identity.Id,
+                idempotencyKey,
+                StatusCodes.Status409Conflict,
+                new ApiError(
+                    "AUCTION_CHANGED",
+                    "The auction changed after preliminary validation. Submit a new bid request."),
+                decisionAtUtc,
+                cancellationToken);
+        }
+
         if (auction.Status == AuctionStatus.Closed)
         {
             return await CompleteDomainOutcomeAsync(
@@ -381,6 +449,24 @@ public static class AuctionEndpoints
                 idempotencyKey,
                 StatusCodes.Status422UnprocessableEntity,
                 new ApiError("BID_TOO_LOW", "The bid does not meet the minimum increase."),
+                decisionAtUtc,
+                cancellationToken);
+        }
+
+        if (!validationReply.IsValid)
+        {
+            var validationError = ToValidationError(validationReply);
+            var statusCode = validationReply.ReasonCode == BidValidationReasonCodes.AuctionNotOpen
+                ? StatusCodes.Status409Conflict
+                : StatusCodes.Status422UnprocessableEntity;
+            return await CompleteDomainOutcomeAsync(
+                database,
+                transaction,
+                id,
+                identity.Id,
+                idempotencyKey,
+                statusCode,
+                validationError,
                 decisionAtUtc,
                 cancellationToken);
         }
@@ -479,6 +565,49 @@ public static class AuctionEndpoints
         bidRequest.ResponseJson = responseJson;
         bidRequest.CompletedAtUtc = completedAtUtc;
         bidRequest.BidId = bidId;
+    }
+
+    private static IResult ReplayBidRequest(BidRequest previous, string requestHash)
+    {
+        if (!string.Equals(previous.RequestHash, requestHash, StringComparison.Ordinal))
+        {
+            return Error(StatusCodes.Status409Conflict, "IDEMPOTENCY_KEY_REUSED",
+                "This Idempotency-Key was already used with a different request.");
+        }
+
+        if (previous.HttpStatus is < 200 or > 599 ||
+            string.IsNullOrWhiteSpace(previous.ResponseJson))
+        {
+            return Error(StatusCodes.Status500InternalServerError,
+                "IDEMPOTENCY_OUTCOME_MISSING",
+                "The stored idempotency outcome is incomplete.");
+        }
+
+        return Results.Content(
+            previous.ResponseJson,
+            "application/json",
+            Encoding.UTF8,
+            previous.HttpStatus);
+    }
+
+    private static ApiError ToValidationError(BidValidationReply validationReply)
+    {
+        var knownReason = validationReply.ReasonCode switch
+        {
+            BidValidationReasonCodes.InvalidBidRequest => BidValidationReasonCodes.InvalidBidRequest,
+            BidValidationReasonCodes.InvalidBidAmount => BidValidationReasonCodes.InvalidBidAmount,
+            BidValidationReasonCodes.InvalidAuctionRules => BidValidationReasonCodes.InvalidAuctionRules,
+            BidValidationReasonCodes.InvalidAuctionWindow => BidValidationReasonCodes.InvalidAuctionWindow,
+            BidValidationReasonCodes.AuctionNotOpen => BidValidationReasonCodes.AuctionNotOpen,
+            BidValidationReasonCodes.BidOutsideWindow => BidValidationReasonCodes.BidOutsideWindow,
+            BidValidationReasonCodes.BidTooLow => BidValidationReasonCodes.BidTooLow,
+            _ => "BID_VALIDATION_REJECTED"
+        };
+        var message = string.IsNullOrWhiteSpace(validationReply.Message)
+            ? "The bid validation service rejected the request."
+            : validationReply.Message;
+
+        return new ApiError(knownReason, message);
     }
 
     private static async Task<DateTimeOffset> ReadDatabaseClockAsync(

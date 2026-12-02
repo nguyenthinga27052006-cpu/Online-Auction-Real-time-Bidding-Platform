@@ -1,6 +1,7 @@
 using Auction.Api.Data;
 using Auction.Api.Endpoints;
 using Auction.Api.Security;
+using Auction.Contracts.Grpc;
 using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -12,8 +13,19 @@ if (string.IsNullOrWhiteSpace(connectionString))
         "Configure ConnectionStrings:AuctionDb before starting Auction.Api.");
 }
 
+var bidValidationUrl = builder.Configuration["Grpc:BidValidationUrl"];
+if (!Uri.TryCreate(bidValidationUrl, UriKind.Absolute, out var bidValidationAddress) ||
+    (bidValidationAddress.Scheme != Uri.UriSchemeHttp &&
+     bidValidationAddress.Scheme != Uri.UriSchemeHttps))
+{
+    throw new InvalidOperationException(
+        "Configure Grpc:BidValidationUrl with an absolute HTTP or HTTPS URL before starting Auction.Api.");
+}
+
 builder.Services.AddDbContext<AuctionDbContext>(options =>
     options.UseNpgsql(connectionString));
+builder.Services.AddGrpcClient<BidValidationService.BidValidationServiceClient>(options =>
+    options.Address = bidValidationAddress);
 builder.Services.Configure<DemoIdentityOptions>(
     builder.Configuration.GetSection(DemoIdentityOptions.SectionName));
 builder.Services.AddSingleton<DemoIdentityResolver>();
