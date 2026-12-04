@@ -182,11 +182,11 @@ $env:AUCTION_TEST_RABBITMQ_PORT = "5674"
 $env:AUCTION_TEST_RABBITMQ_USERNAME = "auction_test"
 $env:AUCTION_TEST_RABBITMQ_PASSWORD = $env:AUCTION_TEST_PASSWORD
 
-# Chạy riêng Publisher và Consumer integration tests
+# Chạy riêng bốn integration tests có RabbitMQ: Publisher, Audit Worker và SignalR
 dotnet test tests\Auction.Api.Tests\Auction.Api.Tests.csproj `
     --configuration Release --filter "FullyQualifiedName~RabbitMq"
 
-# Chạy toàn bộ suite; hai integration test cũng được thực thi
+# Chạy toàn bộ suite; cả bốn integration test đều được thực thi
 dotnet test OnlineAuctionSystem.sln --configuration Release
 
 docker stop auction-stage4-it-rabbitmq
