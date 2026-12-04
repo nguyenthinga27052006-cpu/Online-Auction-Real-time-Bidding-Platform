@@ -1,5 +1,6 @@
 using Auction.Api.Data;
 using Auction.Api.Endpoints;
+using Auction.Api.Hubs;
 using Auction.Api.Messaging;
 using Auction.Api.Security;
 using Auction.Contracts.Grpc;
@@ -28,12 +29,14 @@ builder.Services.AddDbContext<AuctionDbContext>(options =>
     options.UseNpgsql(connectionString));
 builder.Services.AddGrpcClient<BidValidationService.BidValidationServiceClient>(options =>
     options.Address = bidValidationAddress);
+builder.Services.AddSignalR();
 builder.Services.Configure<DemoIdentityOptions>(
     builder.Configuration.GetSection(DemoIdentityOptions.SectionName));
 builder.Services.AddSingleton<DemoIdentityResolver>();
 builder.Services.Configure<RabbitMqOptions>(
     builder.Configuration.GetSection(RabbitMqOptions.SectionName));
 builder.Services.AddHostedService<OutboxPublisherService>();
+builder.Services.AddHostedService<RealtimeEventConsumerService>();
 
 var app = builder.Build();
 
@@ -45,6 +48,7 @@ await using (var scope = app.Services.CreateAsyncScope())
 
 app.MapGet("/health/live", () => Results.Ok(new { status = "ok" }));
 app.MapAuctionEndpoints();
+app.MapHub<AuctionHub>("/hubs/auction");
 
 app.Run();
 

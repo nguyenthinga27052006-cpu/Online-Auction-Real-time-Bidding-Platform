@@ -26,7 +26,7 @@ public sealed class RabbitMqIntegrationFactAttribute : FactAttribute
         if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("AUCTION_TEST_AUCTIONDB")) ||
             string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("AUCTION_TEST_RABBITMQ_HOST")))
         {
-            Skip = "Set AUCTION_TEST_AUCTIONDB and AUCTION_TEST_RABBITMQ_HOST to run Stage 4 integration tests.";
+            Skip = "Set AUCTION_TEST_AUCTIONDB and AUCTION_TEST_RABBITMQ_HOST to run Stage 4 and Stage 5 RabbitMQ integration tests.";
         }
     }
 }

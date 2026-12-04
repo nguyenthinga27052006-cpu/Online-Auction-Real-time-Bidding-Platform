@@ -1,8 +1,8 @@
 # Hệ thống đấu giá trực tuyến
 
-## Giai đoạn 4 — RabbitMQ Outbox và Audit Worker
+## Giai đoạn 5 — Auction Hub realtime
 
-Solution hiện có Auction.Api, PostgreSQL, dịch vụ gRPC Bid Validation, RabbitMQ Outbox Publisher và Audit Worker. Bid được chấp nhận và sự kiện `BidAccepted` được ghi trong cùng transaction PostgreSQL; Publisher gửi sự kiện bền vững tới hai queue sau khi broker xác nhận. Audit Worker ghi nhận sự kiện theo `EventId` duy nhất rồi mới ACK. Queue realtime đã được khai báo để Stage 5 sử dụng; consumer realtime, SignalR, Scheduler, đóng phiên/kết quả và Dockerfile/Docker Compose chưa thuộc phạm vi Stage 4.
+Solution hiện có Auction.Api, PostgreSQL, dịch vụ gRPC Bid Validation, RabbitMQ Outbox Publisher, Audit Worker và Auction Hub dùng SignalR. Bid được chấp nhận và sự kiện `BidAccepted` được ghi trong cùng transaction PostgreSQL; Publisher gửi sự kiện bền vững tới hai queue sau khi broker xác nhận. Audit Worker ghi nhận sự kiện theo `EventId` duy nhất rồi mới ACK. Realtime consumer chuyển `BidAccepted` từ queue tới các kết nối đang theo dõi đúng phiên đấu giá.
 
 ## Yêu cầu
 
@@ -49,7 +49,7 @@ dotnet run --no-build --configuration Release --project src\Audit.Worker
 
 Khi khởi động, API áp dụng migration cho auctions, bids, bid requests và outbox; Audit Worker áp dụng migration audit riêng với bảng lịch sử migration riêng. Database PostgreSQL phải tồn tại và truy cập được. API yêu cầu URL HTTP/HTTPS hợp lệ cho `Grpc:BidValidationUrl`. Nếu validator không truy cập được, bid mới trả lỗi 503/504. Nếu RabbitMQ tạm thời không truy cập được, API vẫn nhận bid hợp lệ và Publisher thử gửi lại Outbox sau; cấu hình thật nên dùng environment/user secrets thay vì ghi thông tin xác thực vào source.
 
-Publisher khai báo durable topic exchange `auction.events`, durable queue `auction.realtime.q` và `auction.audit.q`, cùng binding `auction.bid.accepted`. Message persistent có `MessageId` ổn định theo EventId; Outbox chỉ đánh dấu đã gửi sau publisher confirm. Có thể phát lại message, nên consumer dùng idempotency theo EventId. Audit Worker chỉ xử lý `BidAccepted`, ghi audit trong transaction PostgreSQL và ACK sau commit. Queue realtime được giữ lại message cho Stage 5; Stage 4 chưa có consumer realtime.
+Publisher khai báo durable topic exchange `auction.events`, durable queue `auction.realtime.q` và `auction.audit.q`, cùng binding `auction.bid.accepted`. Message persistent có `MessageId` ổn định theo EventId; Outbox chỉ đánh dấu đã gửi sau publisher confirm. Có thể phát lại message, nên Audit Worker khử trùng lặp theo EventId, ghi audit trong transaction PostgreSQL rồi ACK. Realtime consumer đọc `auction.realtime.q`, kiểm tra contract của sự kiện, gửi sự kiện tới group SignalR tương ứng rồi ACK; message sai định dạng bị reject, lỗi chuyển tiếp được requeue. Vì sự kiện realtime có thể được gửi lại, client nên xử lý lặp theo `EventId` hoặc `BidSequence`.
 
 Contract protobuf dùng chung nằm tại `src\Auction.Contracts\Protos\bid_validation.proto`. Validator lắng nghe HTTP/2; không bật HTTP/1 trên endpoint gRPC.
 
@@ -123,15 +123,25 @@ Demo identity chỉ hoạt động trong Development và không thay thế Authe
 
 Giá dùng số nguyên VND. Mức tăng tối thiểu null/0 được hiểu là 1 VND. Quyết định nhận giá diễn ra trong transaction PostgreSQL sau khi khóa dòng phiên; thời gian quyết định lấy từ PostgreSQL. Cùng Idempotency-Key và payload sẽ phát lại kết quả đã lưu; dùng lại key với payload khác trả `409`.
 
+## Auction Hub realtime
+
+Hub được ánh xạ tại `/hubs/auction`. Client kết nối bằng danh tính `X-Demo-User` trong môi trường Development; chỉ persona `bidder` được theo dõi phiên:
+
+- `WatchAuction(auctionId)` kiểm tra ID và phiên tồn tại trước khi thêm kết nối vào group do server tạo `auction:{auctionId}`.
+- `StopWatchingAuction(auctionId)` gỡ kết nối hiện tại khỏi group đó.
+- Sự kiện server gửi tới client là `BidAccepted`, với payload theo `BidAcceptedEvent` gồm `EventId`, `AuctionId`, `BidId`, `BidderId`, `CurrentPriceVnd` và `BidSequence` cùng metadata của contract.
+
+Mỗi group chỉ nhận sự kiện của phiên có cùng `AuctionId`. SignalR không phải lịch sử chuẩn và không phát lại những sự kiện đã lỡ trong lúc mất kết nối. Sau khi kết nối lại, client cần gọi lại `WatchAuction(auctionId)` để vào group, tải lại snapshot qua `GET /auctions/{id}` và lịch sử qua `GET /auctions/{id}/bids`; client có thể dùng `EventId` hoặc `BidSequence` để nhận biết sự kiện lặp.
+
 ## Kiểm tra
 
 ```powershell
 dotnet test OnlineAuctionSystem.sln --configuration Release
 ```
 
-Các kiểm thử tự động bao phủ quy tắc giá, ánh xạ các mô hình EF Core và gọi validator qua gRPC thực trên HTTP/2 loopback. Hai integration test riêng cho RabbitMQ kiểm tra Outbox Publisher gửi message persistent tới cả hai queue và chỉ đánh dấu Outbox sau publisher confirm; Audit Worker commit audit log, xử lý lặp cùng EventId idempotently rồi ACK.
+Các kiểm thử tự động bao phủ quy tắc giá, ánh xạ các mô hình EF Core và gọi validator qua gRPC thực trên HTTP/2 loopback. Bốn integration test dùng PostgreSQL/RabbitMQ riêng kiểm tra Outbox Publisher, Audit Worker, phân phối realtime theo group và toàn luồng bid HTTP tới SignalR.
 
-Integration test cần PostgreSQL và RabbitMQ dành riêng cho kiểm thử. Chúng chỉ chạy khi có `AUCTION_TEST_AUCTIONDB` và `AUCTION_TEST_RABBITMQ_HOST`; nếu thiếu, hai test sẽ được đánh dấu skipped. Không trỏ các biến này tới database hoặc broker đang dùng thật vì test tự áp dụng migration và tạo message.
+Integration test cần PostgreSQL và RabbitMQ dành riêng cho kiểm thử. Chúng chỉ chạy khi có `AUCTION_TEST_AUCTIONDB` và `AUCTION_TEST_RABBITMQ_HOST`; nếu thiếu, bốn test sẽ được đánh dấu skipped. Không trỏ các biến này tới database hoặc broker đang dùng thật vì test tự áp dụng migration và tạo message.
 
 Ví dụ khởi chạy dịch vụ tạm trên loopback bằng PowerShell:
 
@@ -184,7 +194,7 @@ docker stop auction-stage4-it-postgres
 Remove-Item Env:AUCTION_TEST_AUCTIONDB, Env:AUCTION_TEST_RABBITMQ_HOST, Env:AUCTION_TEST_RABBITMQ_PORT, Env:AUCTION_TEST_RABBITMQ_USERNAME, Env:AUCTION_TEST_RABBITMQ_PASSWORD, Env:AUCTION_TEST_PASSWORD
 ```
 
-Sau khi dừng, các container `--rm` sẽ bị gỡ bỏ. Nếu cần kiểm tra toàn luồng API Stage 4, vẫn cần chạy thêm validator, Auction API và Audit Worker như hướng dẫn ở trên, sau đó xác nhận outbox, `audit_logs` và message còn trong `auction.realtime.q`.
+Sau khi dừng, các container `--rm` sẽ bị gỡ bỏ. Integration test `AcceptsHttpBidAndStreamsItThroughOutboxToWatchingClient` khởi chạy validator gRPC, Auction API, Outbox Publisher, realtime consumer và client SignalR thật. Test tạo phiên qua REST, theo dõi phiên qua Hub, gửi bid hợp lệ qua REST, xác minh bid/event và trạng thái Outbox đã publish, rồi xác nhận bid bị từ chối không tạo sự kiện realtime. Audit Worker tiếp tục được kiểm tra riêng bởi integration test của nó.
 
 Có thể chạy PostgreSQL tạm bằng Docker để kiểm thử API. Container chỉ công bố cổng trên loopback và tự xóa khi dừng:
 
