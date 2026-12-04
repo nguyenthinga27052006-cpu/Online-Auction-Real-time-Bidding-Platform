@@ -25,6 +25,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Auction.Api\Auction.Api.csproj" />
+    <ProjectReference Include="..\..\src\Audit.Worker\Audit.Worker.csproj" />
     <ProjectReference Include="..\..\src\BidValidation.GrpcService\BidValidation.GrpcService.csproj" />
   </ItemGroup>
 

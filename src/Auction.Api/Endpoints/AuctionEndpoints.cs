@@ -6,7 +6,9 @@ using Auction.Api.Data;
 using Auction.Api.Models;
 using Auction.Api.Security;
 using Auction.Contracts;
+using Auction.Contracts.Events;
 using Auction.Contracts.Grpc;
+using Auction.Contracts.Messaging;
 using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -478,6 +480,7 @@ public static class AuctionEndpoints
         var bid = new Bid
         {
             Id = Guid.NewGuid(),
+            EventId = Guid.NewGuid(),
             AuctionId = auction.Id,
             Auction = auction,
             BidderId = identity.Id,
@@ -486,6 +489,32 @@ public static class AuctionEndpoints
             AcceptedAtUtc = decisionAtUtc
         };
         database.Bids.Add(bid);
+
+        var acceptedEvent = new BidAcceptedEvent(
+            bid.EventId,
+            AuctionEventTypes.BidAccepted,
+            EventVersion: 1,
+            decisionAtUtc,
+            context.TraceIdentifier,
+            auction.Id,
+            bid.Id,
+            bid.BidderId,
+            bid.AmountVnd,
+            auction.CurrentPriceVnd,
+            bid.BidSequence);
+        var eventJson = JsonSerializer.Serialize(acceptedEvent, JsonOptions);
+        database.OutboxMessages.Add(new OutboxMessage
+        {
+            EventId = bid.EventId,
+            AggregateId = auction.Id,
+            EventType = AuctionEventTypes.BidAccepted,
+            EventVersion = acceptedEvent.EventVersion,
+            RoutingKey = AuctionEventTopology.BidAcceptedRoutingKey,
+            Payload = eventJson,
+            OccurredAtUtc = decisionAtUtc,
+            NextAttemptAtUtc = decisionAtUtc,
+            RetryCount = 0
+        });
 
         var responseJson = JsonSerializer.Serialize(
             new BidResponse(

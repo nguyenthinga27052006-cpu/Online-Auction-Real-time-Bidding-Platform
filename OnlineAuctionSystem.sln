@@ -15,6 +15,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Auction.Contracts", "src\Au
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BidValidation.GrpcService", "src\BidValidation.GrpcService\BidValidation.GrpcService.csproj", "{6B522D8A-32FD-43C1-967C-940E316814E1}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Audit.Worker", "src\Audit.Worker\Audit.Worker.csproj", "{12AE4E46-9966-4C79-9E1E-94CC1C0D3107}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -73,6 +75,10 @@ Global
 		{6B522D8A-32FD-43C1-967C-940E316814E1}.Release|x64.Build.0 = Release|Any CPU
 		{6B522D8A-32FD-43C1-967C-940E316814E1}.Release|x86.ActiveCfg = Release|Any CPU
 		{6B522D8A-32FD-43C1-967C-940E316814E1}.Release|x86.Build.0 = Release|Any CPU
+		{12AE4E46-9966-4C79-9E1E-94CC1C0D3107}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{12AE4E46-9966-4C79-9E1E-94CC1C0D3107}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{12AE4E46-9966-4C79-9E1E-94CC1C0D3107}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{12AE4E46-9966-4C79-9E1E-94CC1C0D3107}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -82,5 +88,6 @@ Global
 		{B3A0E174-001E-4D60-AEC3-88904AB7E52E} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 		{563966CB-C37C-43EA-A89E-FFAA8D0C8FDC} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{6B522D8A-32FD-43C1-967C-940E316814E1} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
+		{12AE4E46-9966-4C79-9E1E-94CC1C0D3107} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 	EndGlobalSection
 EndGlobal

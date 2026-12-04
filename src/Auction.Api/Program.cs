@@ -1,7 +1,9 @@
 using Auction.Api.Data;
 using Auction.Api.Endpoints;
+using Auction.Api.Messaging;
 using Auction.Api.Security;
 using Auction.Contracts.Grpc;
+using Auction.Contracts.Messaging;
 using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -29,6 +31,9 @@ builder.Services.AddGrpcClient<BidValidationService.BidValidationServiceClient>(
 builder.Services.Configure<DemoIdentityOptions>(
     builder.Configuration.GetSection(DemoIdentityOptions.SectionName));
 builder.Services.AddSingleton<DemoIdentityResolver>();
+builder.Services.Configure<RabbitMqOptions>(
+    builder.Configuration.GetSection(RabbitMqOptions.SectionName));
+builder.Services.AddHostedService<OutboxPublisherService>();
 
 var app = builder.Build();
 

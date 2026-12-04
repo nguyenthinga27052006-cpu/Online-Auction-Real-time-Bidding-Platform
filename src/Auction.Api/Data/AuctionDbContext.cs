@@ -13,6 +13,8 @@ public sealed class AuctionDbContext(DbContextOptions<AuctionDbContext> options)
 
     public DbSet<BidRequest> BidRequests => Set<BidRequest>();
 
+    public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         var auctions = modelBuilder.Entity<AuctionEntity>();
@@ -74,6 +76,7 @@ public sealed class AuctionDbContext(DbContextOptions<AuctionDbContext> options)
         });
         bids.HasKey(bid => bid.Id);
         bids.Property(bid => bid.Id).HasColumnName("id");
+        bids.Property(bid => bid.EventId).HasColumnName("event_id");
         bids.Property(bid => bid.AuctionId).HasColumnName("auction_id");
         bids.Property(bid => bid.BidderId)
             .HasColumnName("bidder_id")
@@ -83,6 +86,7 @@ public sealed class AuctionDbContext(DbContextOptions<AuctionDbContext> options)
         bids.Property(bid => bid.BidSequence).HasColumnName("bid_sequence");
         bids.Property(bid => bid.AcceptedAtUtc).HasColumnName("accepted_at_utc");
         bids.HasIndex(bid => new { bid.AuctionId, bid.BidSequence }).IsUnique();
+        bids.HasIndex(bid => bid.EventId).IsUnique();
         bids.HasOne(bid => bid.Auction)
             .WithMany(auction => auction.Bids)
             .HasForeignKey(bid => bid.AuctionId)
@@ -123,5 +127,36 @@ public sealed class AuctionDbContext(DbContextOptions<AuctionDbContext> options)
             .WithMany()
             .HasForeignKey(request => request.BidId)
             .OnDelete(DeleteBehavior.SetNull);
+
+        var outboxMessages = modelBuilder.Entity<OutboxMessage>();
+        outboxMessages.ToTable("outbox_messages", table =>
+        {
+            table.HasCheckConstraint("ck_outbox_event_version_positive", "event_version >= 1");
+            table.HasCheckConstraint("ck_outbox_retry_count_nonnegative", "retry_count >= 0");
+        });
+        outboxMessages.HasKey(message => message.EventId);
+        outboxMessages.Property(message => message.EventId).HasColumnName("event_id");
+        outboxMessages.Property(message => message.AggregateId).HasColumnName("aggregate_id");
+        outboxMessages.Property(message => message.EventType)
+            .HasColumnName("event_type")
+            .HasMaxLength(100)
+            .IsRequired();
+        outboxMessages.Property(message => message.EventVersion).HasColumnName("event_version");
+        outboxMessages.Property(message => message.RoutingKey)
+            .HasColumnName("routing_key")
+            .HasMaxLength(200)
+            .IsRequired();
+        outboxMessages.Property(message => message.Payload)
+            .HasColumnName("payload")
+            .HasColumnType("jsonb")
+            .IsRequired();
+        outboxMessages.Property(message => message.OccurredAtUtc).HasColumnName("occurred_at_utc");
+        outboxMessages.Property(message => message.PublishedAtUtc).HasColumnName("published_at_utc");
+        outboxMessages.Property(message => message.NextAttemptAtUtc).HasColumnName("next_attempt_at_utc");
+        outboxMessages.Property(message => message.RetryCount).HasColumnName("retry_count");
+        outboxMessages.Property(message => message.LastError)
+            .HasColumnName("last_error")
+            .HasMaxLength(2000);
+        outboxMessages.HasIndex(message => new { message.PublishedAtUtc, message.NextAttemptAtUtc });
     }
 }

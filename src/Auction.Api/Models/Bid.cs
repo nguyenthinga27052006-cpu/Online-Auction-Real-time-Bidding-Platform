@@ -4,6 +4,8 @@ public sealed class Bid
 {
     public Guid Id { get; set; }
 
+    public Guid EventId { get; set; }
+
     public Guid AuctionId { get; set; }
 
     public Auction Auction { get; set; } = null!;
